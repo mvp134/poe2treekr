@@ -12,6 +12,7 @@ header{display:flex;align-items:center;gap:14px;min-height:62px;padding:10px 19p
 h1{font-size:19px;letter-spacing:-.045em;margin:0}
 .version{font-size:12px;color:var(--hint)}
 .actions{margin-left:auto;display:flex;justify-content:flex-end;flex-wrap:wrap;gap:7px}
+.actions [hidden]{display:none}
 button,select,input:not([type=checkbox]){font:inherit;color:inherit;background:#18283c;border:1px solid #40536b;border-radius:7px;min-width:0;padding:8px 10px}
 button{cursor:pointer}
 button:hover,li button:hover{background:#23435a}
@@ -63,6 +64,7 @@ dialog footer{display:flex;justify-content:flex-end;gap:8px}
   <div class="actions">
     <button id="import" type="button">불러오기</button>
     <button id="share" type="button">코드 공유</button>
+    <button id="shareAddress" type="button" hidden>주소 공유</button>
     <!-- <button id="sharePob" type="button">PoB 코드</button> -->
     <button id="download" class="primary" type="button">.build 저장</button>
   </div>
@@ -138,6 +140,7 @@ const radiusByType = {small:33, notable:48, key:65, socket:57, start:90, asc:77}
 const typeLabels = {small:'패시브', notable:'주요 스킬', key:'핵심노드', socket:'주얼 슬롯', start:'직업 시작점', asc:'전직 시작점'};
 const state = {classId:0, ascId:0, selected:new Set(), sets:new Map()};
 const view = {x:0, y:0, scale:.03, full:.02, width:0, height:0, dpr:1};
+const hosted = location.protocol==='https:' || location.protocol==='http:';
 let hovered, highlighted = new Set(), hits = new Set(), preview = new Set();
 let buildFileData = null;
 let raf = 0;
@@ -505,6 +508,7 @@ function sync() {
   highlighted.clear();
   showStats();
   status();
+  saveTreeAddress();
   requestDraw();
 }
 function codeForTree() {
@@ -523,6 +527,35 @@ function codeForTree() {
     if (state.sets.has(id)) buf.setUint8(offset++,state.sets.get(id));
   }
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+function shareAddress() {
+  const address = new URL(location.href);
+  address.hash = new URLSearchParams({tree:codeForTree()}).toString();
+  return address.href;
+}
+function saveTreeAddress() {
+  if (!hosted) return;
+  const address = shareAddress();
+  if (address===location.href) return;
+  try {
+    history.replaceState(history.state,'',address);
+  } catch (error) {
+    if (!(error instanceof DOMException)) throw error;
+  }
+}
+function treeCodeFromHash(hash) {
+  return hash.startsWith('#tree=') ? new URLSearchParams(hash.slice(1)).get('tree') : null;
+}
+function restoreTreeAddress() {
+  const code = treeCodeFromHash(location.hash);
+  if (code===null) return false;
+  try {
+    loadCode(code);
+    return true;
+  } catch (error) {
+    status('주소에 저장된 트리 코드를 읽을 수 없습니다.');
+    return false;
+  }
 }
 /* PoB 코드 내보내기
 async function codeForPob() {
@@ -562,10 +595,10 @@ async function codeForPob() {
 */
 function decode(raw) {
   let input=raw.trim();
-  if (/^https?:\/\//i.test(input)) {
+  if (/^(?:https?|file):\/\//i.test(input)) {
     const url=new URL(input);
-    input=url.pathname.split('/').filter(Boolean).at(-1);
-  }
+    input=treeCodeFromHash(url.hash) ?? url.pathname.split('/').filter(Boolean).at(-1);
+  } else if (input.startsWith('#tree=')) input=treeCodeFromHash(input);
   if (!input || input.length>80000) throw new Error('코드 길이를 확인해 주세요.');
   if (input.startsWith('OFF1.')) return JSON.parse(atob(input.slice(5)));
   const bytes=Uint8Array.from(atob(input.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
@@ -607,7 +640,9 @@ function decode(raw) {
 }
 function loadCode(raw) {
   const [classId,ascId,selected,sets]=decode(raw);
-  if (!classes[classId] || ascId!==0 && !classes[classId].subs[ascId-1] || !Array.isArray(selected) || !Array.isArray(sets)) {
+  if (!Number.isInteger(classId) || !Number.isInteger(ascId) || !classes[classId] ||
+      ascId!==0 && !classes[classId].subs[ascId-1] || !Array.isArray(selected) ||
+      !Array.isArray(sets) || sets.some(entry=>!Array.isArray(entry))) {
     throw new Error('코드의 직업 또는 전직을 확인해 주세요.');
   }
   installTree(classId,ascId,selected,sets);
@@ -840,16 +875,17 @@ function clearBuildFile() {
   $('buildOptions').hidden=true;
   $('applyCode').disabled=false;
 }
-function openTransfer(importing /*, pobCode=null */) {
+function openTransfer(importing, address=null /*, pobCode=null */) {
   clearBuildFile();
   $('buildImport').hidden=!importing;
   $('dialogLabel').textContent=importing ? 'PoE2DB 트리 URL이나 코드를 붙여 넣거나 .build 파일을 선택하세요.'
+    : address ? '이 주소를 열면 현재 패시브 트리가 복원됩니다.'
     // : pobCode ? 'PoB2 공유 코드입니다. 불러오려면 1.0 패시브 트리 지원 버전이 필요합니다.'
     : '코드를 복사해 같은 HTML 파일에서 불러올 수 있습니다.';
   $('dialogStatus').textContent='';
   $('code').readOnly=!importing;
-  $('code').value=importing ? '' : (/* pobCode ?? */ codeForTree());
-  $('applyCode').textContent=importing ? '적용' : '코드 복사';
+  $('code').value=importing ? '' : (address ?? /* pobCode ?? */ codeForTree());
+  $('applyCode').textContent=importing ? '적용' : address ? '주소 복사' : '코드 복사';
   $('transfer').showModal();
   $('code').focus();
   $('code').select();
@@ -857,7 +893,7 @@ function openTransfer(importing /*, pobCode=null */) {
 $('applyCode').onclick=async ()=>{
   if ($('code').readOnly) {
     $('code').select();
-    $('dialogStatus').textContent=document.execCommand('copy') ? '코드를 복사했습니다.' : 'Ctrl+C로 코드를 복사하세요.';
+    $('dialogStatus').textContent=document.execCommand('copy') ? '복사했습니다.' : 'Ctrl+C로 복사하세요.';
     return;
   }
   const input=$('code').value;
@@ -936,10 +972,16 @@ $('code').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();$('applyCode').cl
 $('buildLevel').onkeydown=$('code').onkeydown;
 $('import').onclick=()=>openTransfer(true);
 $('share').onclick=()=>openTransfer(false);
+$('shareAddress').hidden=!hosted;
+$('shareAddress').onclick=()=>{
+  saveTreeAddress();
+  openTransfer(false,shareAddress());
+};
+window.addEventListener('hashchange',restoreTreeAddress);
 /*
 $('sharePob').onclick=async ()=>{
   try {
-    openTransfer(false,await codeForPob());
+    openTransfer(false,null,await codeForPob());
   } catch (error) {
     status('PoB 코드를 생성하지 못했습니다. 최신 Chrome 또는 Edge에서 열어 주세요.');
   }
@@ -1047,7 +1089,9 @@ new ResizeObserver(()=>{
   canvas.width=Math.max(1,Math.round(view.width*view.dpr));
   canvas.height=Math.max(1,Math.round(view.height*view.dpr));
   view.full=Math.max(.002,Math.min((view.width-28)/45500,(view.height-28)/45200));
-  if (first) resetView();
+  if (first) {
+    if (!restoreTreeAddress()) resetView();
+  }
   else requestDraw();
 }).observe(canvas);
 $('coverage').textContent='한국어 이름 '+counts.names.toLocaleString('ko-KR')+' / '+counts.nodes.toLocaleString('ko-KR')
